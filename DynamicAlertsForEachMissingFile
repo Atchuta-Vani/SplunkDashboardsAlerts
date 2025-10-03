@@ -1,0 +1,133 @@
+In **Splunk alerts**, you can send **dynamic messages per file (row-wise)** using **alert tokens** like `$result.fieldname$` — this works perfectly for your use case.
+
+---
+
+## ✅ Goal:
+
+For each **missing file**, at its configured `alert_time`, send an email/slack/webhook with a **custom message** like:
+
+> 🚨 **Missing File Alert**
+> `file1.csv` was expected by **10:00 AM**, but hasn't arrived as of **11:00 AM**.
+
+This is possible **using Splunk's alert tokens**, especially with **“Trigger for each result”**.
+
+---
+
+## 🔄 Recap: SPL Must Output One Row Per Missing File
+
+You’re already using an SPL like this:
+
+```spl
+| inputlookup file_expectations.csv
+| eval today=strftime(now(), "%Y-%m-%d")
+| eval expected_epoch = strptime(today . " " . expected_time, "%Y-%m-%d %H:%M")
+| eval alert_epoch = strptime(today . " " . alert_time, "%Y-%m-%d %H:%M")
+| eval now_epoch = now()
+| eval time_match = if(abs(alert_epoch - now_epoch) < 60, 1, 0)
+| join type=left filename [
+    search index=your_index sourcetype=your_sourcetype earliest=-1d
+    | rex "File received: (?<filename>\S+)"
+    | stats earliest(_time) as arrival_time by filename
+]
+| eval file_missing = if(isnull(arrival_time) OR arrival_time < expected_epoch, 1, 0)
+| where time_match=1 AND file_missing=1
+| table filename, expected_time, alert_time, arrival_time
+```
+
+This outputs one row per missing file.
+
+---
+
+## ✅ Step-by-Step: How to Send Dynamic Messages
+
+### 1. **Set up the alert to trigger per result**
+
+When saving the alert:
+
+* 🔁 **Trigger alert**: "For each result"
+* ✅ This ensures each row gets processed separately.
+
+---
+
+### 2. **Use Dynamic Tokens in Email/Slack/Webhook**
+
+In the **alert message body** (email or Slack), use these tokens:
+
+### ✉️ **Dynamic Email Body Example**:
+
+```
+🚨 Missing File Alert 🚨
+
+Filename: $result.filename$
+Expected Arrival Time: $result.expected_time$
+Alert Trigger Time: $result.alert_time$
+
+This file has not arrived in the system as expected.
+
+Please investigate.
+```
+
+Splunk will **replace `$result.filename$`, `$result.expected_time$`, etc.** with the actual values from each row.
+
+---
+
+### 📥 Webhook / JSON Payload Example
+
+For a webhook (e.g. to a custom API):
+
+```json
+{
+  "alert": "Missing File Alert",
+  "filename": "$result.filename$",
+  "expected_time": "$result.expected_time$",
+  "alert_time": "$result.alert_time$",
+  "message": "File $result.filename$ has not arrived by $result.expected_time$ and was expected to trigger an alert at $result.alert_time$."
+}
+```
+
+---
+
+## 🧪 Example Output at 11:00 AM:
+
+Say `file1.csv` is missing. You’ll get an email like:
+
+---
+
+### **🚨 Missing File Alert 🚨**
+
+**Filename:** `file1.csv`
+**Expected Arrival Time:** `10:00`
+**Alert Trigger Time:** `11:00`
+
+This file has not arrived in the system as expected.
+Please investigate.
+
+---
+
+## ✅ Summary
+
+| Feature                              | Available? |
+| ------------------------------------ | ---------- |
+| One row per missing file             | ✅          |
+| Alert only during configured time    | ✅          |
+| Per-file message with dynamic values | ✅          |
+| Works with Email, Slack, Webhooks    | ✅          |
+
+---
+
+### 🔧 Bonus: More Custom Tokens
+
+If you add more fields (like owner, team, priority) in the lookup, you can use those as well:
+
+```csv
+filename,expected_time,alert_time,owner_email
+file1.csv,10:00,11:00,team1@example.com
+file2.csv,09:00,10:00,team2@example.com
+```
+
+Then route alerts or customize message further using:
+
+```
+Send this to: $result.owner_email$
+```
+
